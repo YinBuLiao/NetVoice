@@ -2,6 +2,8 @@ export type Role = "sender" | "receiver";
 
 export type LatencyPreset = "ultra" | "gaming" | "balanced" | "stable";
 
+export type BoostMode = "normal" | "boost" | "turbo";
+
 export type ThemeMode = "system" | "light" | "dark";
 
 export interface AppConfig {
@@ -13,6 +15,7 @@ export interface AppConfig {
   input_device_id: string;
   output_device_id: string;
   volume: number;
+  boost_mode: BoostMode;
   muted: boolean;
   auto_connect: boolean;
   target_peer_id: string | null;
@@ -53,6 +56,7 @@ export interface TelemetrySnapshot {
   active_peer_ip: string | null;
   level_l: number;
   level_r: number;
+  peak_db: number;
   rtt_ms: number;
   buffer_ms: number;
   estimated_total_ms: number;

@@ -1,3 +1,4 @@
+use crate::audio::dsp::SoftLimiter;
 use std::collections::VecDeque;
 
 /// Ultra-low-latency adaptive jitter buffer for interleaved stereo f32 frames at 48kHz.
@@ -19,6 +20,7 @@ pub struct AdaptiveJitterBuffer {
     last_r: f32,
     underrun_fade: f32,
     last_seq: Option<u32>,
+    limiter: SoftLimiter,
     pub received_packets: u64,
     pub lost_packets: u64,
     pub underrun_events: u64,
@@ -41,6 +43,7 @@ impl AdaptiveJitterBuffer {
             last_r: 0.0,
             underrun_fade: 0.0,
             last_seq: None,
+            limiter: SoftLimiter::new(sr),
             received_packets: 0,
             lost_packets: 0,
             underrun_events: 0,
@@ -60,6 +63,7 @@ impl AdaptiveJitterBuffer {
         self.last_seq = None;
         self.drift_phase = 0.0;
         self.underrun_fade = 0.0;
+        self.limiter.reset();
     }
 
     pub fn buffered_frames(&self) -> usize {
@@ -138,7 +142,7 @@ impl AdaptiveJitterBuffer {
             1.0
         };
 
-        let gain = if muted { 0.0 } else { volume.clamp(0.0, 1.5) };
+        let gain = if muted { 0.0 } else { volume.clamp(0.0, 26.0) };
 
         for f in 0..out_frames {
             if self.ring.len() >= 2 {
@@ -166,14 +170,18 @@ impl AdaptiveJitterBuffer {
                 self.last_r = r;
                 self.underrun_fade = 1.0;
 
-                out[f * 2] = (l * gain).clamp(-1.0, 1.0);
-                out[f * 2 + 1] = (r * gain).clamp(-1.0, 1.0);
+                let (ol, or) = self.limiter.process_frame(l, r, gain);
+                out[f * 2] = ol;
+                out[f * 2 + 1] = or;
             } else {
                 // Buffer empty: smooth fade-out over ~2ms to eliminate clicks, then re-prime
                 if self.underrun_fade > 0.001 {
                     self.underrun_fade *= 0.94;
-                    out[f * 2] = (self.last_l * self.underrun_fade * gain).clamp(-1.0, 1.0);
-                    out[f * 2 + 1] = (self.last_r * self.underrun_fade * gain).clamp(-1.0, 1.0);
+                    let (ol, or) = self
+                        .limiter
+                        .process_frame(self.last_l * self.underrun_fade, self.last_r * self.underrun_fade, gain);
+                    out[f * 2] = ol;
+                    out[f * 2 + 1] = or;
                 } else {
                     out[f * 2] = 0.0;
                     out[f * 2 + 1] = 0.0;

@@ -19,6 +19,30 @@ pub enum LatencyPreset {
     Stable,   // 40ms target, 5ms packet (240 frames)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BoostMode {
+    Normal, // 0 dB  (1.0x)
+    Boost,  // +8 dB (2.5x)
+    Turbo,  // +16 dB (6.3x)
+}
+
+impl Default for BoostMode {
+    fn default() -> Self {
+        BoostMode::Boost
+    }
+}
+
+impl BoostMode {
+    pub fn gain_multiplier(self) -> f32 {
+        match self {
+            BoostMode::Normal => 1.0,
+            BoostMode::Boost => 2.51, // +8 dB
+            BoostMode::Turbo => 6.31, // +16 dB
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct LatencyParams {
     pub target_ms: u32,
@@ -68,6 +92,8 @@ pub struct AppConfig {
     pub input_device_id: String,
     pub output_device_id: String,
     pub volume: f32,
+    #[serde(default)]
+    pub boost_mode: BoostMode,
     pub muted: bool,
     pub auto_connect: bool,
     pub target_peer_id: Option<String>,
@@ -110,15 +136,22 @@ fn default_role() -> Role {
 
 impl Default for AppConfig {
     fn default() -> Self {
+        let role = default_role();
         Self {
             device_id: generate_device_id(),
             device_name: default_device_name(),
-            role: default_role(),
+            role,
             audio_port: crate::network::protocol::DEFAULT_AUDIO_PORT,
             latency_preset: LatencyPreset::Gaming,
             input_device_id: "system".to_string(),
             output_device_id: "default".to_string(),
             volume: 1.0,
+            // Default to Boost (+8 dB) on Receiver so Mac speakers sound loud and full immediately
+            boost_mode: if role == Role::Receiver {
+                BoostMode::Boost
+            } else {
+                BoostMode::Normal
+            },
             muted: false,
             auto_connect: true,
             target_peer_id: None,
@@ -153,7 +186,7 @@ impl AppConfig {
                 if cfg.output_device_id.is_empty() {
                     cfg.output_device_id = "default".to_string();
                 }
-                cfg.volume = cfg.volume.clamp(0.0, 1.5);
+                cfg.volume = cfg.volume.clamp(0.0, 4.0);
                 return cfg;
             }
         }

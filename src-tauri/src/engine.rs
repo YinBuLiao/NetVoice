@@ -1,9 +1,10 @@
+use crate::audio::dsp::{compute_stereo_levels, SoftLimiter};
 use crate::audio::jitter::AdaptiveJitterBuffer;
 use crate::audio::{
     list_input_devices, list_output_devices, start_capture, start_playback, AudioDeviceInfo,
     CaptureHandle, PlaybackHandle, SharedAudioLevels,
 };
-use crate::config::{AppConfig, LatencyPreset, Role};
+use crate::config::{AppConfig, BoostMode, LatencyPreset, Role};
 use crate::network::discovery::{primary_local_ip, DiscoveryService, LocalIdentity, PeerInfo};
 use crate::network::protocol::{
     decode_header, decode_i16_le_to_f32, decode_ping, decode_pong, encode_f32_to_i16_le,
@@ -36,6 +37,7 @@ pub struct TelemetrySnapshot {
     pub active_peer_ip: Option<String>,
     pub level_l: f32,
     pub level_r: f32,
+    pub peak_db: f32,
     pub rtt_ms: f32,
     pub buffer_ms: f32,
     pub estimated_total_ms: f32,
@@ -102,7 +104,7 @@ pub struct NetVoiceEngine {
     config: RwLock<AppConfig>,
     discovery: Arc<DiscoveryService>,
     levels: Arc<SharedAudioLevels>,
-    volume_bits: Arc<AtomicU32>,
+    effective_gain_bits: Arc<AtomicU32>,
     muted: Arc<AtomicBool>,
     jitter: Arc<Mutex<AdaptiveJitterBuffer>>,
     metrics: Arc<RwLock<RuntimeMetrics>>,
@@ -130,8 +132,9 @@ impl NetVoiceEngine {
             }
         }
 
+        let initial_gain = cfg.volume * cfg.boost_mode.gain_multiplier();
         let engine = Arc::new(Self {
-            volume_bits: Arc::new(AtomicU32::new(cfg.volume.to_bits())),
+            effective_gain_bits: Arc::new(AtomicU32::new(initial_gain.to_bits())),
             muted: Arc::new(AtomicBool::new(cfg.muted)),
             jitter: Arc::new(Mutex::new(AdaptiveJitterBuffer::new(
                 DEFAULT_SAMPLE_RATE,
@@ -206,11 +209,27 @@ impl NetVoiceEngine {
     }
 
     pub fn set_volume(&self, volume: f32) {
-        let v = volume.clamp(0.0, 1.5);
-        self.volume_bits.store(v.to_bits(), Ordering::Relaxed);
-        let mut cfg = self.config.write();
-        cfg.volume = v;
-        let _ = cfg.save();
+        let v = volume.clamp(0.0, 4.0);
+        let boost_mul = {
+            let mut cfg = self.config.write();
+            cfg.volume = v;
+            let _ = cfg.save();
+            cfg.boost_mode.gain_multiplier()
+        };
+        let eff = v * boost_mul;
+        self.effective_gain_bits
+            .store(eff.to_bits(), Ordering::Relaxed);
+    }
+
+    pub fn set_boost_mode(&self, mode: BoostMode) {
+        let eff = {
+            let mut cfg = self.config.write();
+            cfg.boost_mode = mode;
+            let _ = cfg.save();
+            cfg.volume * mode.gain_multiplier()
+        };
+        self.effective_gain_bits
+            .store(eff.to_bits(), Ordering::Relaxed);
     }
 
     pub fn set_muted(&self, muted: bool) {
@@ -356,7 +375,7 @@ impl NetVoiceEngine {
         if let Some(worker) = self.worker.lock().take() {
             worker.stop();
         }
-        self.levels.update(0.0, 0.0);
+        self.levels.update(0.0, 0.0, -96.0);
         self.jitter.lock().clear();
         self.discovery.update_identity(|id| id.streaming = false);
     }
@@ -392,7 +411,7 @@ impl NetVoiceEngine {
 
         let stop_flag = Arc::new(AtomicBool::new(false));
         let stop_clone = stop_flag.clone();
-        let volume_bits = self.volume_bits.clone();
+        let effective_gain_bits = self.effective_gain_bits.clone();
         let muted = self.muted.clone();
         let metrics = self.metrics.clone();
         let levels = self.levels.clone();
@@ -418,6 +437,7 @@ impl NetVoiceEngine {
                 let mut accum: Vec<f32> = Vec::with_capacity(packet_frames * 4);
                 let mut pkt_buf = vec![0u8; HEADER_SIZE + packet_frames * 2 * 2 + 64];
                 let mut rx_buf = [0u8; 256];
+                let mut limiter = SoftLimiter::new(DEFAULT_SAMPLE_RATE);
                 let mut seq: u32 = 1;
                 let mut timestamp: u32 = 0;
                 let mut ping_seq: u32 = 1;
@@ -478,19 +498,22 @@ impl NetVoiceEngine {
 
                     // 3. Receive captured stereo f32 frames (timeout 10ms so ping/stop stay responsive)
                     match rx.recv_timeout(Duration::from_millis(10)) {
-                        Ok(chunk) => {
+                        Ok(mut chunk) => {
                             last_audio_rx = Instant::now();
-                            let vol = f32::from_bits(volume_bits.load(Ordering::Relaxed));
-                            let is_muted = muted.load(Ordering::Relaxed);
-                            let gain = if is_muted { 0.0 } else { vol };
-
-                            if (gain - 1.0).abs() > 0.001 {
-                                for s in chunk {
-                                    accum.push((s * gain).clamp(-1.0, 1.0));
-                                }
+                            let gain = if muted.load(Ordering::Relaxed) {
+                                0.0
                             } else {
-                                accum.extend_from_slice(&chunk);
+                                f32::from_bits(effective_gain_bits.load(Ordering::Relaxed))
+                            };
+
+                            for frame in chunk.chunks_exact_mut(2) {
+                                let (l, r) = limiter.process_frame(frame[0], frame[1], gain);
+                                frame[0] = l;
+                                frame[1] = r;
                             }
+                            let (ml, mr, peak_db) = compute_stereo_levels(&chunk);
+                            levels.update(ml, mr, peak_db);
+                            accum.extend_from_slice(&chunk);
 
                             let needed_samples = packet_frames * 2;
                             while accum.len() >= needed_samples {
@@ -568,7 +591,7 @@ impl NetVoiceEngine {
             &cfg.output_device_id,
             params.hw_buffer_frames,
             self.jitter.clone(),
-            self.volume_bits.clone(),
+            self.effective_gain_bits.clone(),
             self.muted.clone(),
             self.levels.clone(),
         ) {
@@ -752,10 +775,10 @@ impl NetVoiceEngine {
         }
 
         let streaming = self.worker.lock().is_some();
-        let (level_l, level_r) = if streaming {
+        let (level_l, level_r, peak_db) = if streaming {
             self.levels.read()
         } else {
-            (0.0, 0.0)
+            (0.0, 0.0, -96.0)
         };
         let m = self.metrics.read();
 
@@ -793,6 +816,7 @@ impl NetVoiceEngine {
             active_peer_ip: m.active_peer_ip.clone(),
             level_l,
             level_r,
+            peak_db: (peak_db * 10.0).round() / 10.0,
             rtt_ms: (m.rtt_ms * 10.0).round() / 10.0,
             buffer_ms: (buffer_ms * 10.0).round() / 10.0,
             estimated_total_ms: (estimated_total_ms * 10.0).round() / 10.0,

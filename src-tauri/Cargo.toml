@@ -1,6 +1,6 @@
 [package]
 name = "netvoice"
-version = "1.0.0"
+version = "1.0.1"
 description = "Ultra-low-latency LAN audio streaming between Windows and macOS"
 authors = ["NetVoice"]
 edition = "2021"

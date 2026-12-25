@@ -17,7 +17,14 @@ import {
   WaveLogoIcon,
   WindowsIcon,
 } from "./components/Icons";
-import { LatencyPreset, PeerInfo, Role, TelemetrySnapshot, ThemeMode } from "./types";
+import {
+  BoostMode,
+  LatencyPreset,
+  PeerInfo,
+  Role,
+  TelemetrySnapshot,
+  ThemeMode,
+} from "./types";
 
 const isTauriEnv = () =>
   typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -32,6 +39,7 @@ const MOCK_SNAPSHOT: TelemetrySnapshot = {
     input_device_id: "system",
     output_device_id: "default",
     volume: 1.0,
+    boost_mode: "boost",
     muted: false,
     auto_connect: true,
     target_peer_id: null,
@@ -66,6 +74,7 @@ const MOCK_SNAPSHOT: TelemetrySnapshot = {
   active_peer_ip: null,
   level_l: 0,
   level_r: 0,
+  peak_db: -96,
   rtt_ms: 0,
   buffer_ms: 0,
   estimated_total_ms: 0,
@@ -80,6 +89,12 @@ const LATENCY_OPTIONS: { id: LatencyPreset; label: string; sub: string }[] = [
   { id: "gaming", label: "电竞", sub: "12 ms" },
   { id: "balanced", label: "均衡", sub: "20 ms" },
   { id: "stable", label: "稳定", sub: "40 ms" },
+];
+
+const BOOST_OPTIONS: { id: BoostMode; label: string; sub: string }[] = [
+  { id: "normal", label: "原声", sub: "0 dB" },
+  { id: "boost", label: "增强", sub: "+8 dB" },
+  { id: "turbo", label: "强力", sub: "+16 dB" },
 ];
 
 function osLabel(os: string): string {
@@ -230,6 +245,11 @@ export const App: React.FC = () => {
     if (res) setSnap(res);
   };
 
+  const handleBoostChange = async (mode: BoostMode) => {
+    const res = await callCommand<TelemetrySnapshot>("set_boost_mode", { mode });
+    if (res) setSnap(res);
+  };
+
   const handlePresetChange = async (preset: LatencyPreset) => {
     const res = await callCommand<TelemetrySnapshot>("set_latency_preset", { preset });
     if (res) setSnap(res);
@@ -312,8 +332,14 @@ export const App: React.FC = () => {
     });
   }, [snap.peers, isSender]);
 
-  const sliderPct = Math.round((displayVolume / 1.5) * 100);
+  const sliderPct = Math.min(100, Math.round((displayVolume / 4.0) * 100));
   const sliderBg = `linear-gradient(90deg, var(--accent) 0%, var(--accent) ${sliderPct}%, var(--meter-track) ${sliderPct}%, var(--meter-track) 100%)`;
+  const isWeakSignal =
+    snap.streaming &&
+    !snap.config.muted &&
+    snap.peak_db > -62 &&
+    snap.peak_db < -26 &&
+    snap.config.boost_mode !== "turbo";
 
   const remoteNodeTitle = snap.active_peer_name
     ? snap.active_peer_name
@@ -697,8 +723,8 @@ export const App: React.FC = () => {
                 className="apple-slider"
                 type="range"
                 min={0}
-                max={1.5}
-                step={0.01}
+                max={4.0}
+                step={0.05}
                 value={displayVolume}
                 style={{ background: sliderBg }}
                 onChange={(e) => handleVolumeInput(parseFloat(e.target.value))}
@@ -707,6 +733,33 @@ export const App: React.FC = () => {
                 {snap.config.muted ? "静音" : `${Math.round(displayVolume * 100)}%`}
               </span>
             </div>
+
+            <div className="boost-row">
+              <div className="setting-label-col">
+                <span className="setting-title">响度增强</span>
+                <span className="setting-desc">内置动态防破音限幅，解决 Windows 低音量内录声音小</span>
+              </div>
+              <div className="boost-group">
+                {BOOST_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.id}
+                    className={`preset-btn ${
+                      (snap.config.boost_mode || "boost") === opt.id ? "active" : ""
+                    }`}
+                    onClick={() => handleBoostChange(opt.id)}
+                  >
+                    <strong>{opt.label}</strong>
+                    <span>{opt.sub}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {isWeakSignal && (
+              <div className="hint-banner">
+                检测到当前音频电平偏弱（{snap.peak_db.toFixed(0)} dBFS）。若 Windows 任务栏音量调得很低，可切换为「强力 +16 dB」或调高 Windows 端音量。
+              </div>
+            )}
           </section>
 
           {/* Apple System Settings Grouped Card */}

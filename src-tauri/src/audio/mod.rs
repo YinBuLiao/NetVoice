@@ -21,8 +21,9 @@ pub struct AudioDeviceInfo {
 }
 
 pub struct SharedAudioLevels {
-    pub left: AtomicU32,  // f32 bits
-    pub right: AtomicU32, // f32 bits
+    pub left: AtomicU32,    // f32 bits
+    pub right: AtomicU32,   // f32 bits
+    pub peak_db: AtomicU32, // f32 bits (-96.0 .. 0.0)
 }
 
 impl SharedAudioLevels {
@@ -30,24 +31,32 @@ impl SharedAudioLevels {
         Self {
             left: AtomicU32::new(0),
             right: AtomicU32::new(0),
+            peak_db: AtomicU32::new((-96.0f32).to_bits()),
         }
     }
 
-    pub fn update(&self, l: f32, r: f32) {
+    pub fn update(&self, l: f32, r: f32, peak_db: f32) {
         self.left.store(l.to_bits(), Ordering::Relaxed);
         self.right.store(r.to_bits(), Ordering::Relaxed);
+        self.peak_db.store(peak_db.to_bits(), Ordering::Relaxed);
     }
 
     pub fn decay(&self) {
         let l = f32::from_bits(self.left.load(Ordering::Relaxed)) * 0.78;
         let r = f32::from_bits(self.right.load(Ordering::Relaxed)) * 0.78;
-        self.update(if l < 0.005 { 0.0 } else { l }, if r < 0.005 { 0.0 } else { r });
+        let db = f32::from_bits(self.peak_db.load(Ordering::Relaxed));
+        self.update(
+            if l < 0.005 { 0.0 } else { l },
+            if r < 0.005 { 0.0 } else { r },
+            if l < 0.005 && r < 0.005 { -96.0 } else { db },
+        );
     }
 
-    pub fn read(&self) -> (f32, f32) {
+    pub fn read(&self) -> (f32, f32, f32) {
         (
             f32::from_bits(self.left.load(Ordering::Relaxed)),
             f32::from_bits(self.right.load(Ordering::Relaxed)),
+            f32::from_bits(self.peak_db.load(Ordering::Relaxed)),
         )
     }
 }
@@ -146,6 +155,7 @@ pub fn start_capture(
         return start_macos_system_tap(tx, levels);
     }
 
+    let _ = levels;
     let host = cpal::default_host();
     let device: Device = if device_id == "system" {
         // On Windows, building an input stream on the default OUTPUT device enables WASAPI Loopback!
@@ -209,15 +219,12 @@ pub fn start_capture(
         match sample_format {
             SampleFormat::F32 => {
                 let tx = tx.clone();
-                let levels = levels.clone();
                 device.build_input_stream(
                     stream_cfg,
                     move |data: &[f32], _| {
                         let mut out = Vec::with_capacity(data.len());
                         resampler.process_to_stereo(data, src_channels, &mut out);
                         if !out.is_empty() {
-                            let (l, r) = compute_stereo_levels(&out);
-                            levels.update(l, r);
                             let _ = tx.try_send(out);
                         }
                     },
@@ -227,7 +234,6 @@ pub fn start_capture(
             }
             SampleFormat::I16 => {
                 let tx = tx.clone();
-                let levels = levels.clone();
                 device.build_input_stream(
                     stream_cfg,
                     move |data: &[i16], _| {
@@ -235,8 +241,23 @@ pub fn start_capture(
                         let mut out = Vec::with_capacity(f32_buf.len());
                         resampler.process_to_stereo(&f32_buf, src_channels, &mut out);
                         if !out.is_empty() {
-                            let (l, r) = compute_stereo_levels(&out);
-                            levels.update(l, r);
+                            let _ = tx.try_send(out);
+                        }
+                    },
+                    err_fn,
+                    None,
+                )
+            }
+            SampleFormat::I32 => {
+                let tx = tx.clone();
+                device.build_input_stream(
+                    stream_cfg,
+                    move |data: &[i32], _| {
+                        let f32_buf: Vec<f32> =
+                            data.iter().map(|&s| s as f32 / 2_147_483_648.0).collect();
+                        let mut out = Vec::with_capacity(f32_buf.len());
+                        resampler.process_to_stereo(&f32_buf, src_channels, &mut out);
+                        if !out.is_empty() {
                             let _ = tx.try_send(out);
                         }
                     },
@@ -246,7 +267,6 @@ pub fn start_capture(
             }
             SampleFormat::U16 => {
                 let tx = tx.clone();
-                let levels = levels.clone();
                 device.build_input_stream(
                     stream_cfg,
                     move |data: &[u16], _| {
@@ -257,8 +277,6 @@ pub fn start_capture(
                         let mut out = Vec::with_capacity(f32_buf.len());
                         resampler.process_to_stereo(&f32_buf, src_channels, &mut out);
                         if !out.is_empty() {
-                            let (l, r) = compute_stereo_levels(&out);
-                            levels.update(l, r);
                             let _ = tx.try_send(out);
                         }
                     },
@@ -268,15 +286,12 @@ pub fn start_capture(
             }
             _ => {
                 let tx = tx.clone();
-                let levels = levels.clone();
                 device.build_input_stream(
                     stream_cfg,
                     move |data: &[f32], _| {
                         let mut out = Vec::with_capacity(data.len());
                         resampler.process_to_stereo(data, src_channels, &mut out);
                         if !out.is_empty() {
-                            let (l, r) = compute_stereo_levels(&out);
-                            levels.update(l, r);
                             let _ = tx.try_send(out);
                         }
                     },
@@ -316,10 +331,11 @@ pub fn start_playback(
     device_id: &str,
     hw_buffer_frames: u32,
     jitter: Arc<Mutex<AdaptiveJitterBuffer>>,
-    volume_bits: Arc<AtomicU32>,
+    effective_gain_bits: Arc<AtomicU32>,
     muted: Arc<AtomicBool>,
     levels: Arc<SharedAudioLevels>,
 ) -> Result<PlaybackHandle, String> {
+    let _ = levels;
     let host = cpal::default_host();
     let device = if device_id == "default" || device_id.is_empty() {
         host.default_output_device()
@@ -364,7 +380,7 @@ pub fn start_playback(
 
     let build_with = |stream_cfg: &StreamConfig| -> Result<Stream, cpal::BuildStreamError> {
         let jitter = jitter.clone();
-        let volume_bits = volume_bits.clone();
+        let effective_gain_bits = effective_gain_bits.clone();
         let muted = muted.clone();
         let levels = levels.clone();
         let err_fn = |err| eprintln!("[audio playback] stream error: {}", err);
@@ -387,17 +403,17 @@ pub fn start_playback(
             };
 
             stereo_48k.resize(need_48k_frames * 2, 0.0);
-            let vol = f32::from_bits(volume_bits.load(Ordering::Relaxed));
+            let gain = f32::from_bits(effective_gain_bits.load(Ordering::Relaxed));
             let is_muted = muted.load(Ordering::Relaxed);
 
             if let Some(mut jb) = jitter.try_lock() {
-                jb.pop_into(&mut stereo_48k, vol, is_muted);
+                jb.pop_into(&mut stereo_48k, gain, is_muted);
             } else {
                 stereo_48k.fill(0.0);
             }
 
-            let (l, r) = compute_stereo_levels(&stereo_48k);
-            levels.update(l, r);
+            let (l, r, peak_db) = compute_stereo_levels(&stereo_48k);
+            levels.update(l, r, peak_db);
 
             let src_stereo: &[f32] = if actual_rate == DEFAULT_SAMPLE_RATE {
                 &stereo_48k
@@ -523,7 +539,6 @@ mod macos_tap_ffi {
 
     struct TapUserdata {
         tx: Sender<Vec<f32>>,
-        levels: Arc<SharedAudioLevels>,
         resampler: StereoResampler,
     }
 
@@ -545,8 +560,6 @@ mod macos_tap_ffi {
             ctx.resampler
                 .process_to_stereo(data, channels.max(1) as usize, &mut out);
             if !out.is_empty() {
-                let (l, r) = compute_stereo_levels(&out);
-                ctx.levels.update(l, r);
                 let _ = ctx.tx.try_send(out);
             }
         }
@@ -572,11 +585,10 @@ mod macos_tap_ffi {
 
     pub fn start_macos_system_tap(
         tx: Sender<Vec<f32>>,
-        levels: Arc<SharedAudioLevels>,
+        _levels: Arc<SharedAudioLevels>,
     ) -> Result<CaptureHandle, String> {
         let ud = Box::into_raw(Box::new(TapUserdata {
             tx,
-            levels,
             resampler: StereoResampler::new(DEFAULT_SAMPLE_RATE, DEFAULT_SAMPLE_RATE),
         }));
         let mut status: i32 = 0;

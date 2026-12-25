@@ -3,7 +3,7 @@ pub mod config;
 pub mod engine;
 pub mod network;
 
-use crate::config::{LatencyPreset, Role};
+use crate::config::{BoostMode, LatencyPreset, Role};
 use crate::engine::{NetVoiceEngine, TelemetrySnapshot};
 use crate::network::discovery::PeerInfo;
 use std::sync::Arc;
@@ -55,6 +55,12 @@ fn toggle_receiver(state: State<'_, AppState>) -> Result<TelemetrySnapshot, Stri
 #[tauri::command]
 fn set_volume(state: State<'_, AppState>, volume: f32) {
     state.engine.set_volume(volume);
+}
+
+#[tauri::command]
+fn set_boost_mode(state: State<'_, AppState>, mode: BoostMode) -> TelemetrySnapshot {
+    state.engine.set_boost_mode(mode);
+    state.engine.tick_and_snapshot()
 }
 
 #[tauri::command]
@@ -199,6 +205,7 @@ pub fn run() {
             stop_streaming,
             toggle_receiver,
             set_volume,
+            set_boost_mode,
             set_muted,
             set_latency_preset,
             set_input_device,

@@ -1,4 +1,5 @@
-/// Audio DSP helpers: channel downmix/upmix, linear resampler, and stereo VU metering.
+/// Audio DSP helpers: channel downmix/upmix, linear resampler, transparent soft-knee limiter,
+/// and stereo VU metering.
 
 pub struct StereoResampler {
     src_rate: u32,
@@ -111,10 +112,74 @@ impl StereoResampler {
     }
 }
 
-/// Compute normalized left/right level meter values in [0.0, 1.0] using perceptual dB scaling.
-pub fn compute_stereo_levels(interleaved_stereo: &[f32]) -> (f32, f32) {
+/// Transparent stereo peak limiter + soft-knee clipper.
+/// Allows clean high-gain loudness boost (up to +28 dB) without harsh digital distortion.
+pub struct SoftLimiter {
+    env: f32,
+    attack_coeff: f32,
+    release_coeff: f32,
+    ceiling: f32,
+}
+
+impl SoftLimiter {
+    pub fn new(sample_rate: u32) -> Self {
+        let sr = sample_rate.max(8000) as f32;
+        // Ultra-fast 0.4ms attack catches transients; smooth 65ms release avoids pumping
+        let attack_coeff = (-1.0 / (0.0004 * sr)).exp();
+        let release_coeff = (-1.0 / (0.065 * sr)).exp();
+        Self {
+            env: 0.0,
+            attack_coeff,
+            release_coeff,
+            ceiling: 0.92,
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.env = 0.0;
+    }
+
+    /// Apply linear `gain` to stereo frame `(l, r)` with smooth dynamic limiting and soft clip.
+    #[inline]
+    pub fn process_frame(&mut self, l: f32, r: f32, gain: f32) -> (f32, f32) {
+        if gain <= 0.0001 {
+            self.env *= self.release_coeff;
+            return (0.0, 0.0);
+        }
+        let gl = l * gain;
+        let gr = r * gain;
+        let peak = gl.abs().max(gr.abs());
+
+        if peak > self.env {
+            self.env = self.attack_coeff * self.env + (1.0 - self.attack_coeff) * peak;
+        } else {
+            self.env = self.release_coeff * self.env + (1.0 - self.release_coeff) * peak;
+        }
+
+        let gr_gain = if self.env > self.ceiling {
+            self.ceiling / self.env
+        } else {
+            1.0
+        };
+
+        let mut out_l = gl * gr_gain;
+        let mut out_r = gr * gr_gain;
+
+        // Final gentle tanh safety curve above 0.92 to ensure absolute zero harsh clipping
+        if out_l.abs() > 0.92 {
+            out_l = 0.98 * (out_l / 0.98).tanh();
+        }
+        if out_r.abs() > 0.92 {
+            out_r = 0.98 * (out_r / 0.98).tanh();
+        }
+        (out_l.clamp(-0.99, 0.99), out_r.clamp(-0.99, 0.99))
+    }
+}
+
+/// Compute normalized left/right level meter values in [0.0, 1.0] and raw peak dBFS.
+pub fn compute_stereo_levels(interleaved_stereo: &[f32]) -> (f32, f32, f32) {
     if interleaved_stereo.len() < 2 {
-        return (0.0, 0.0);
+        return (0.0, 0.0, -96.0);
     }
     let mut sum_l = 0.0f32;
     let mut sum_r = 0.0f32;
@@ -135,7 +200,12 @@ pub fn compute_stereo_levels(interleaved_stereo: &[f32]) -> (f32, f32) {
     }
     let rms_l = (sum_l / frames as f32).sqrt();
     let rms_r = (sum_r / frames as f32).sqrt();
-    // Blend RMS and Peak and map -54dB..0dB -> 0.0..1.0 for lively Apple-style meters
+    let max_peak = peak_l.max(peak_r);
+    let peak_db = if max_peak < 1e-5 {
+        -96.0
+    } else {
+        (20.0 * max_peak.log10()).clamp(-96.0, 0.0)
+    };
     let to_meter = |rms: f32, peak: f32| -> f32 {
         let blended = rms * 0.65 + peak * 0.35;
         if blended < 1e-4 {
@@ -144,7 +214,7 @@ pub fn compute_stereo_levels(interleaved_stereo: &[f32]) -> (f32, f32) {
         let db = 20.0 * blended.log10();
         ((db + 54.0) / 54.0).clamp(0.0, 1.0)
     };
-    (to_meter(rms_l, peak_l), to_meter(rms_r, peak_r))
+    (to_meter(rms_l, peak_l), to_meter(rms_r, peak_r), peak_db)
 }
 
 #[cfg(test)]
@@ -160,5 +230,23 @@ mod tests {
         let out_frames = out.len() / 2;
         assert!((out_frames as i32 - 480).abs() <= 2);
         assert!((out[10] - 0.25).abs() < 1e-4);
+    }
+
+    #[test]
+    fn limiter_boosts_quiet_and_tames_loud() {
+        let mut lim = SoftLimiter::new(48000);
+        // Quiet signal boosted 8x stays cleanly amplified
+        let (ql, qr) = lim.process_frame(0.05, 0.05, 8.0);
+        assert!((ql - 0.4).abs() < 0.02);
+        assert!((qr - 0.4).abs() < 0.02);
+
+        // Loud signal boosted 8x is smoothly limited below 1.0 without NaN or hard clip overflow
+        let mut last = 0.0f32;
+        for _ in 0..200 {
+            let (l, _) = lim.process_frame(0.8, 0.8, 8.0);
+            assert!(l.abs() <= 0.99);
+            last = l;
+        }
+        assert!(last > 0.7 && last <= 0.99);
     }
 }
