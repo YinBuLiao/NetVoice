@@ -334,12 +334,6 @@ export const App: React.FC = () => {
 
   const sliderPct = Math.min(100, Math.round((displayVolume / 4.0) * 100));
   const sliderBg = `linear-gradient(90deg, var(--accent) 0%, var(--accent) ${sliderPct}%, var(--meter-track) ${sliderPct}%, var(--meter-track) 100%)`;
-  const isWeakSignal =
-    snap.streaming &&
-    !snap.config.muted &&
-    snap.peak_db > -62 &&
-    snap.peak_db < -26 &&
-    snap.config.boost_mode !== "turbo";
 
   const remoteNodeTitle = snap.active_peer_name
     ? snap.active_peer_name
@@ -754,12 +748,6 @@ export const App: React.FC = () => {
                 ))}
               </div>
             </div>
-
-            {isWeakSignal && (
-              <div className="hint-banner">
-                检测到当前音频电平偏弱（{snap.peak_db.toFixed(0)} dBFS）。若 Windows 任务栏音量调得很低，可切换为「强力 +16 dB」或调高 Windows 端音量。
-              </div>
-            )}
           </section>
 
           {/* Apple System Settings Grouped Card */}
