@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>NetVoice 需要访问局域网以自动发现同网络下的设备并传输低延迟音频。</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>NetVoice 需要麦克风/音频输入权限以便在作为输入端时采集音频。</string>
+    <key>NSAudioCaptureUsageDescription</key>
+    <string>NetVoice 需要系统音频录制权限以便在作为输入端时将 Mac 声音发送至局域网设备。</string>
+</dict>
+</plist>
