@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "NetVoice",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "identifier": "com.netvoice.lanaudio",
   "build": {
     "beforeDevCommand": "pnpm dev",
@@ -15,10 +15,10 @@
       {
         "label": "main",
         "title": "NetVoice",
-        "width": 940,
-        "height": 660,
-        "minWidth": 820,
-        "minHeight": 580,
+        "width": 960,
+        "height": 700,
+        "minWidth": 760,
+        "minHeight": 560,
         "resizable": true,
         "center": true,
         "titleBarStyle": "Overlay",

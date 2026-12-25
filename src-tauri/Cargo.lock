@@ -1975,7 +1975,7 @@ dependencies = [
 
 [[package]]
 name = "netvoice"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "cc",
  "cpal",

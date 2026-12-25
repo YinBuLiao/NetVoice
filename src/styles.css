@@ -565,12 +565,12 @@ body,
 }
 
 .main-topbar {
-  height: 44px;
+  height: 38px;
   flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 24px;
+  padding: 0 22px;
 }
 
 .topbar-title {
@@ -603,11 +603,12 @@ body,
 
 .main-content {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
-  padding: 6px 26px 24px;
+  padding: 4px 22px 18px;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 12px;
 }
 
 .main-content::-webkit-scrollbar {
@@ -625,14 +626,15 @@ body,
   border: 1px solid var(--border-hairline);
   border-radius: 16px;
   box-shadow: var(--shadow-card);
+  flex-shrink: 0;
 }
 
 /* Hero Routing Card */
 .hero-card {
-  padding: 20px 22px;
+  padding: 15px 18px;
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: 12px;
 }
 
 .hero-top {
@@ -673,10 +675,10 @@ body,
 
 .routing-diagram {
   display: grid;
-  grid-template-columns: 1fr auto 1fr;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   align-items: center;
-  gap: 14px;
-  padding: 14px 16px;
+  gap: 12px;
+  padding: 10px 14px;
   border-radius: 13px;
   background: var(--bg-card-subtle);
 }
@@ -870,10 +872,10 @@ body,
 
 /* Level Meter & Volume Card */
 .audio-card {
-  padding: 16px 20px;
+  padding: 13px 18px;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 10px;
 }
 
 .meter-stack {
@@ -979,8 +981,9 @@ body,
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 14px;
-  padding-top: 12px;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  padding-top: 10px;
   border-top: 1px solid var(--border-hairline);
 }
 
@@ -991,7 +994,7 @@ body,
   background: var(--bg-segment);
   padding: 3px;
   border-radius: 9px;
-  min-width: 210px;
+  min-width: 200px;
 }
 
 /* Grouped Settings Card (Apple System Settings style) */
@@ -1000,16 +1003,17 @@ body,
 }
 
 .setting-row {
-  padding: 14px 20px;
+  padding: 11px 18px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
+  flex-wrap: wrap;
+  gap: 10px 14px;
 }
 
 .setting-divider {
   height: 1px;
-  margin: 0 20px;
+  margin: 0 18px;
   background: var(--border-hairline);
 }
 
@@ -1111,11 +1115,12 @@ body,
 }
 
 .telemetry-cell {
-  padding: 12px 16px;
+  padding: 10px 14px;
   display: flex;
   flex-direction: column;
   gap: 2px;
   border-right: 1px solid var(--border-hairline);
+  min-width: 0;
 }
 
 .telemetry-cell:last-child {
@@ -1144,4 +1149,52 @@ body,
   font-size: 10.5px;
   color: var(--text-secondary);
   font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Responsive adjustments for compact/shrunk windows */
+@media (max-width: 860px) {
+  .sidebar {
+    width: 236px;
+    min-width: 220px;
+  }
+
+  .main-topbar {
+    padding: 0 16px;
+  }
+
+  .main-content {
+    padding: 4px 16px 16px;
+  }
+
+  .route-bridge {
+    min-width: 88px;
+  }
+
+  .device-select-wrap {
+    max-width: 100%;
+    width: 100%;
+  }
+
+  .preset-group {
+    width: 100%;
+  }
+
+  .boost-group {
+    width: 100%;
+  }
+
+  .telemetry-grid {
+    grid-template-columns: repeat(2, 1fr);
+  }
+
+  .telemetry-cell:nth-child(2n) {
+    border-right: none;
+  }
+
+  .telemetry-cell:nth-child(-n + 2) {
+    border-bottom: 1px solid var(--border-hairline);
+  }
 }
